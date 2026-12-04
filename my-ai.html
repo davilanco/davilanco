@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My AI</title>
+<style>
+body{font-family:Arial;background:#111;color:#fff;margin:0;padding:10px}
+#chat{height:70vh;overflow:auto;border:1px solid #333;padding:10px;border-radius:10px}
+.msg{margin:10px 0;padding:10px;border-radius:10px}
+.user{background:#0b5ed7;text-align:right}
+.ai{background:#222}
+input{width:75%;padding:12px;border-radius:10px;border:none}
+button{width:20%;padding:12px;border-radius:10px;background:#0b5ed7;color:#fff;border:none}
+</style>
+</head>
+<body>
+<h2>🤖 My AI - Ask Anything</h2>
+<div id="chat"></div><br>
+<input id="q" placeholder="Ask me anything...">
+<button onclick="ask()">Send</button>
+
+<script>
+// PUT YOUR API KEY HERE - Get free one from Groq or OpenRouter
+const API_KEY = "org_01m919kztzev7b5a8zqmp7xjjg";
+
+async function ask(){
+  let q = document.getElementById('q').value;
+  if(!q) return;
+  let chat = document.getElementById('chat');
+  chat.innerHTML += `<div class="msg user">${q}</div>`;
+  document.getElementById('q').value = "";
+  chat.innerHTML += `<div class="msg ai" id="loading">Thinking...</div>`;
+  chat.scrollTop = chat.scrollHeight;
+
+  try{
+    // Using Groq - Free & Fast, works in Nigeria
+    let res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method:"POST",
+      headers:{
+        "Authorization":"Bearer "+API_KEY,
+        "Content-Type":"application/json"
+      },
+      body: JSON.stringify({
+        model: "llama-3.3-70b-versatile",
+        messages: [
+          {role:"system", content:"You are a helpful AI assistant. Answer any question clearly, in simple English or Nigerian Pidgin if user uses Pidgin."},
+          {role:"user", content: q}
+        ]
+      })
+    });
+    let data = await res.json();
+    let answer = data.choices[0].message.content;
+    document.getElementById('loading').innerHTML = answer;
+    document.getElementById('loading').removeAttribute('id');
+  }catch(e){
+    document.getElementById('loading').innerHTML = "Error: Check your API key or internet";
+  }
+  chat.scrollTop = chat.scrollHeight;
+}
+</script>
+</body>
+</html>
