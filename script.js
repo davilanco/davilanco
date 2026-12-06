@@ -636,6 +636,67 @@ function showSignupForm() {
     if (signupTab) signupTab.classList.add("active");
 }
 
+/* =========================================================
+   9. NAVIGATION - FIXED TO MATCH OLD SCRIPT
+========================================================= */
+
+function toggleNavigation() {
+    const hamburger = getElement("hamburger") || getElement("menuButton");
+    const navLinks = getElement("navLinks");
+    if (!navLinks) return;
+    const isOpen = navLinks.classList.toggle("active");
+    if (hamburger) {
+        hamburger.classList.toggle("active", isOpen);
+        hamburger.setAttribute("aria-expanded", String(isOpen));
+    }
+}
+
+function closeNavigation() {
+    const hamburger = getElement("hamburger") || getElement("menuButton");
+    const navLinks = getElement("navLinks");
+    if (navLinks) navLinks.classList.remove("active");
+    if (hamburger) {
+        hamburger.classList.remove("active");
+        hamburger.setAttribute("aria-expanded", "false");
+    }
+}
+
+function handleSmoothScrolling(event) {
+    const link = event.currentTarget;
+    const targetId = link.getAttribute("href");
+    if (!targetId || !targetId.startsWith("#") || targetId === "#") return;
+    const target = document.querySelector(targetId);
+    if (!target) return;
+    event.preventDefault();
+    const nav = document.querySelector("nav");
+    const navHeight = nav ? nav.offsetHeight : 70;
+    window.scrollTo({
+        top: target.offsetTop - navHeight + 5,
+        behavior: "smooth"
+    });
+    closeNavigation();
+}
+
+function updateActiveNavigation() {
+    const nav = document.querySelector("nav");
+    const navHeight = nav ? nav.offsetHeight : 70;
+    const sections = document.querySelectorAll("section[id]");
+    const navItems = document.querySelectorAll(".nav-links li a, #navLinks a");
+    if (!sections.length || !navItems.length) return;
+    let current = "";
+    sections.forEach(section => {
+        const top = section.offsetTop - navHeight - 60;
+        if (window.pageYOffset >= top && window.pageYOffset < top + section.clientHeight) {
+            current = section.id;
+        }
+    });
+    navItems.forEach(a => {
+        a.classList.toggle("active", a.getAttribute("href") === "#" + current);
+    });
+}
+
+// Call this on scroll - add inside initializeEventListeners:
+window.addEventListener("scroll", updateActiveNavigation);
 
 /* =========================================================
    9. NAVIGATION
