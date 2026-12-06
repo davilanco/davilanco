@@ -3,11 +3,9 @@
    Central API: https://api.davilanco.com
 
    This file handles:
-   - Navigation
-   - Smooth scrolling
-   - Active navigation links
+   - Navigation (hamburger, smooth scroll with header offset, active links)
    - Audio and video synchronization
-   - YouTube embeds
+   - YouTube embeds (proper iframe API + pause-other-media)
    - Footer year
    - Support messages
    - Central API registration and login
@@ -36,6 +34,9 @@ let currentUser = null;
 
 /* Stores whether the initial session check has completed. */
 let sessionChecked = false;
+
+/* Track YouTube player instances so we can pause them reliably. */
+const youtubePlayers = new Set();
 
 
 /* =========================================================
@@ -246,6 +247,21 @@ function clearOldAuthenticationData() {
 }
 
 
+/*
+   Escape text for safe insertion into HTML attributes/content
+   when building markup strings (used by older comment rendering).
+*/
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+    }[ch]));
+}
+
+
 /* =========================================================
    5. ACCOUNT UI
 ========================================================= */
@@ -282,7 +298,7 @@ function updateAccountUI(user) {
     /* Display the user's name. */
     if (signedInName) {
         signedInName.textContent = loggedIn
-            ? currentUser.name || currentUser.email
+            ? (currentUser.name || currentUser.email)
             : "";
     }
 
@@ -384,7 +400,7 @@ async function handleSignup(event) {
     event.preventDefault();
 
     const form = event.currentTarget;
-    const message = getElement("signupMessage");
+    const message = getElement("signupMessage") || getElement("accountStatus");
 
     clearMessage(message);
 
@@ -452,11 +468,7 @@ async function handleSignup(event) {
            Registration does not automatically log the user in.
            Switch to the login form so the user can sign in.
         */
-        const loginTab = getElement("loginTab");
-
-        if (loginTab) {
-            loginTab.click();
-        }
+        showLoginForm();
 
         const loginEmail = document.querySelector(
             '#loginForm input[name="email"], #loginForm input[name="login"]'
@@ -498,7 +510,7 @@ async function handleLogin(event) {
     event.preventDefault();
 
     const form = event.currentTarget;
-    const message = getElement("loginMessage");
+    const message = getElement("loginMessage") || getElement("accountStatus");
 
     clearMessage(message);
 
@@ -614,8 +626,17 @@ function showLoginForm() {
     if (loginForm) loginForm.hidden = false;
     if (signupForm) signupForm.hidden = true;
 
-    if (loginTab) loginTab.classList.add("active");
-    if (signupTab) signupTab.classList.remove("active");
+    if (loginTab) {
+        loginTab.classList.add("active");
+        loginTab.setAttribute("aria-selected", "true");
+    }
+    if (signupTab) {
+        signupTab.classList.remove("active");
+        signupTab.setAttribute("aria-selected", "false");
+    }
+
+    const accountStatus = getElement("accountStatus");
+    if (accountStatus) clearMessage(accountStatus);
 }
 
 
@@ -632,81 +653,46 @@ function showSignupForm() {
     if (loginForm) loginForm.hidden = true;
     if (signupForm) signupForm.hidden = false;
 
-    if (loginTab) loginTab.classList.remove("active");
-    if (signupTab) signupTab.classList.add("active");
-}
-
-/* =========================================================
-   9. NAVIGATION - FIXED TO MATCH OLD SCRIPT
-========================================================= */
-
-function toggleNavigation() {
-    const hamburger = getElement("hamburger") || getElement("menuButton");
-    const navLinks = getElement("navLinks");
-    if (!navLinks) return;
-    const isOpen = navLinks.classList.toggle("active");
-    if (hamburger) {
-        hamburger.classList.toggle("active", isOpen);
-        hamburger.setAttribute("aria-expanded", String(isOpen));
+    if (loginTab) {
+        loginTab.classList.remove("active");
+        loginTab.setAttribute("aria-selected", "false");
     }
-}
-
-function closeNavigation() {
-    const hamburger = getElement("hamburger") || getElement("menuButton");
-    const navLinks = getElement("navLinks");
-    if (navLinks) navLinks.classList.remove("active");
-    if (hamburger) {
-        hamburger.classList.remove("active");
-        hamburger.setAttribute("aria-expanded", "false");
+    if (signupTab) {
+        signupTab.classList.add("active");
+        signupTab.setAttribute("aria-selected", "true");
     }
+
+    const accountStatus = getElement("accountStatus");
+    if (accountStatus) clearMessage(accountStatus);
 }
 
-function handleSmoothScrolling(event) {
-    const link = event.currentTarget;
-    const targetId = link.getAttribute("href");
-    if (!targetId || !targetId.startsWith("#") || targetId === "#") return;
-    const target = document.querySelector(targetId);
-    if (!target) return;
-    event.preventDefault();
-    const nav = document.querySelector("nav");
-    const navHeight = nav ? nav.offsetHeight : 70;
-    window.scrollTo({
-        top: target.offsetTop - navHeight + 5,
-        behavior: "smooth"
-    });
-    closeNavigation();
-}
-
-function updateActiveNavigation() {
-    const nav = document.querySelector("nav");
-    const navHeight = nav ? nav.offsetHeight : 70;
-    const sections = document.querySelectorAll("section[id]");
-    const navItems = document.querySelectorAll(".nav-links li a, #navLinks a");
-    if (!sections.length || !navItems.length) return;
-    let current = "";
-    sections.forEach(section => {
-        const top = section.offsetTop - navHeight - 60;
-        if (window.pageYOffset >= top && window.pageYOffset < top + section.clientHeight) {
-            current = section.id;
-        }
-    });
-    navItems.forEach(a => {
-        a.classList.toggle("active", a.getAttribute("href") === "#" + current);
-    });
-}
-
-// Call this on scroll - add inside initializeEventListeners:
-window.addEventListener("scroll", updateActiveNavigation);
 
 /* =========================================================
    9. NAVIGATION
 ========================================================= */
 
 /*
+   Returns the current navigation bar height for scroll offset.
+   Falls back to 70px when the nav element is not found.
+*/
+function getNavOffset() {
+    const nav = document.querySelector("nav");
+    return nav ? nav.offsetHeight : 70;
+}
+
+
+/*
    Opens or closes the mobile navigation menu.
+
+   Supports both modern (menuButton) and legacy (hamburger) IDs.
+   Toggles the "active" class on both the button and the links
+   list so existing CSS continues to work.
 */
 function toggleNavigation() {
-    const menuButton = getElement("menuButton");
+    const menuButton =
+        getElement("menuButton") ||
+        getElement("hamburger");
+
     const navLinks = getElement("navLinks");
 
     if (!navLinks) return;
@@ -714,10 +700,8 @@ function toggleNavigation() {
     const isOpen = navLinks.classList.toggle("active");
 
     if (menuButton) {
-        menuButton.setAttribute(
-            "aria-expanded",
-            String(isOpen)
-        );
+        menuButton.classList.toggle("active", isOpen);
+        menuButton.setAttribute("aria-expanded", String(isOpen));
     }
 }
 
@@ -728,7 +712,10 @@ function toggleNavigation() {
    This is useful after a visitor clicks a navigation link.
 */
 function closeNavigation() {
-    const menuButton = getElement("menuButton");
+    const menuButton =
+        getElement("menuButton") ||
+        getElement("hamburger");
+
     const navLinks = getElement("navLinks");
 
     if (navLinks) {
@@ -736,6 +723,7 @@ function closeNavigation() {
     }
 
     if (menuButton) {
+        menuButton.classList.remove("active");
         menuButton.setAttribute("aria-expanded", "false");
     }
 }
@@ -744,12 +732,17 @@ function closeNavigation() {
 /*
    Handles smooth scrolling when a visitor clicks an internal
    section link such as #about or #contact.
+
+   Accounts for a fixed/sticky navigation bar by subtracting
+   the nav height (same behaviour as the original script).
 */
 function handleSmoothScrolling(event) {
     const link = event.currentTarget;
     const targetId = link.getAttribute("href");
 
-    if (!targetId || !targetId.startsWith("#")) return;
+    if (!targetId || targetId === "#" || !targetId.startsWith("#")) {
+        return;
+    }
 
     const target = document.querySelector(targetId);
 
@@ -757,9 +750,11 @@ function handleSmoothScrolling(event) {
 
     event.preventDefault();
 
-    target.scrollIntoView({
-        behavior: "smooth",
-        block: "start"
+    const offset = getNavOffset();
+
+    window.scrollTo({
+        top: target.offsetTop - offset + 5,
+        behavior: "smooth"
     });
 
     closeNavigation();
@@ -769,35 +764,36 @@ function handleSmoothScrolling(event) {
 /*
    Highlights the navigation link for the section currently
    visible on the page.
+
+   Uses the same offset calculation as the original script so
+   the active state matches the visual position under a fixed header.
 */
 function updateActiveNavigation() {
-    const sections = document.querySelectorAll(
-        "section[id], main[id]"
-    );
+    const sections = document.querySelectorAll("section[id]");
+    const navItems = document.querySelectorAll(".nav-links li a, #navLinks a[href^='#']");
 
-    const navLinks = document.querySelectorAll(
-        '#navLinks a[href^="#"]'
-    );
+    if (!sections.length || !navItems.length) return;
 
-    if (!sections.length || !navLinks.length) return;
-
-    let currentSection = "";
+    const offset = getNavOffset();
+    let current = "";
 
     sections.forEach(section => {
-        const sectionTop = section.getBoundingClientRect().top;
+        const top = section.offsetTop - offset - 60;
 
-        if (sectionTop <= 150) {
-            currentSection = section.id;
+        if (
+            window.pageYOffset >= top &&
+            window.pageYOffset < top + section.clientHeight
+        ) {
+            current = section.id;
         }
     });
 
-    navLinks.forEach(link => {
-        const linkTarget = link.getAttribute("href");
+    navItems.forEach(a => {
+        a.classList.remove("active");
 
-        link.classList.toggle(
-            "active",
-            linkTarget === "#" + currentSection
-        );
+        if (a.getAttribute("href") === "#" + current) {
+            a.classList.add("active");
+        }
     });
 }
 
@@ -807,35 +803,31 @@ function updateActiveNavigation() {
 ========================================================= */
 
 /*
-   Pauses all other audio and video players when one player
-   starts playing.
-
-   This prevents multiple music tracks or videos from playing
-   simultaneously.
+   Pauses all other audio, video and YouTube players when one
+   starts playing. Prevents multiple tracks from playing at once.
 */
-function pauseOtherMedia(activeMedia) {
+function pauseOtherMedia(active) {
+    /* Pause native audio / video elements. */
     document.querySelectorAll("audio, video").forEach(media => {
-        if (media !== activeMedia) {
+        if (media !== active && !media.paused) {
             media.pause();
         }
     });
 
-    /*
-       Also pause YouTube embeds when native media starts.
-    */
-    if (window.YT && window.YT.get) {
-        document.querySelectorAll("iframe").forEach(frame => {
-            try {
-                const player = window.YT.get(frame.id);
-
-                if (player && activeMedia !== frame) {
-                    player.pauseVideo();
-                }
-            } catch (error) {
-                /* Ignore embeds that are not YouTube players. */
+    /* Pause every tracked YouTube player except the active one. */
+    youtubePlayers.forEach(player => {
+        try {
+            if (
+                player !== active &&
+                player.getPlayerState &&
+                player.getPlayerState() === YT.PlayerState.PLAYING
+            ) {
+                player.pauseVideo();
             }
-        });
-    }
+        } catch (_) {
+            /* Ignore players that are not ready. */
+        }
+    });
 }
 
 
@@ -845,6 +837,11 @@ function pauseOtherMedia(activeMedia) {
 */
 function initializeMediaSynchronization() {
     document.querySelectorAll("audio, video").forEach(media => {
+        /* Avoid attaching the listener more than once. */
+        if (media.dataset.mediaSync === "true") return;
+
+        media.dataset.mediaSync = "true";
+
         media.addEventListener("play", () => {
             pauseOtherMedia(media);
         });
@@ -857,64 +854,67 @@ function initializeMediaSynchronization() {
 ========================================================= */
 
 /*
-   Loads the official YouTube iframe API when the page contains
-   YouTube embeds.
-
-   The API allows the website to control embedded YouTube
-   players and synchronize them with other media.
+   Prepares YouTube iframes for the iframe API and loads the
+   official YouTube API script when needed.
 */
-function loadYouTubeAPI() {
-    const hasYouTube = document.querySelector(
-        'iframe[src*="youtube.com"], iframe[src*="youtu.be"]'
-    );
+function prepareYouTubeFrames() {
+    const youtubeFrames = [
+        ...document.querySelectorAll(
+            'iframe[src*="youtube.com/embed/"], iframe[src*="youtube-nocookie.com/embed/"]'
+        )
+    ];
 
-    if (!hasYouTube) return;
+    if (!youtubeFrames.length) return [];
 
-    if (document.getElementById("youtube-iframe-api")) return;
+    youtubeFrames.forEach(frame => {
+        try {
+            const url = new URL(frame.src, location.href);
+            url.searchParams.set("enablejsapi", "1");
+            url.searchParams.set("origin", location.origin);
+            frame.src = url.toString();
+        } catch (_) {
+            /* Ignore malformed src values. */
+        }
+    });
 
-    const script = document.createElement("script");
-
-    script.id = "youtube-iframe-api";
-    script.src = "https://www.youtube.com/iframe_api";
-    script.async = true;
-
-    document.head.appendChild(script);
+    return youtubeFrames;
 }
 
 
 /*
-   Creates YouTube player instances for supported iframe embeds.
-
-   When a YouTube player starts playing, other media players
-   are paused.
+   Creates YT.Player instances for supported iframe embeds.
+   When a YouTube player starts playing, other media is paused.
 */
 function initializeYouTubePlayers() {
     if (!window.YT || !window.YT.Player) return;
 
-    const frames = document.querySelectorAll(
-        'iframe[src*="youtube.com/embed/"]'
-    );
+    const frames = [
+        ...document.querySelectorAll(
+            'iframe[src*="youtube.com/embed/"], iframe[src*="youtube-nocookie.com/embed/"]'
+        )
+    ];
 
     frames.forEach((frame, index) => {
-        if (frame.dataset.youtubeInitialized === "true") return;
+        if (frame.dataset.mediaPlayerReady === "true") return;
 
         if (!frame.id) {
             frame.id = "davilanco-youtube-" + index;
         }
 
-        frame.dataset.youtubeInitialized = "true";
+        frame.dataset.mediaPlayerReady = "true";
 
         try {
-            new YT.Player(frame.id, {
+            const player = new YT.Player(frame, {
                 events: {
-                    onStateChange: function (event) {
+                    onStateChange: event => {
                         if (event.data === YT.PlayerState.PLAYING) {
-                            pauseOtherMedia(frame);
+                            pauseOtherMedia(player);
                         }
                     }
                 }
             });
 
+            youtubePlayers.add(player);
         } catch (error) {
             console.warn("Could not initialize YouTube player:", error);
         }
@@ -923,11 +923,38 @@ function initializeYouTubePlayers() {
 
 
 /*
-   YouTube calls this function after its iframe API has loaded.
+   Loads the official YouTube iframe API when the page contains
+   YouTube embeds. Chains any previously registered ready handler.
 */
-window.onYouTubeIframeAPIReady = function () {
-    initializeYouTubePlayers();
-};
+function loadYouTubeAPI() {
+    const frames = prepareYouTubeFrames();
+
+    if (!frames.length) return;
+
+    /* API already available. */
+    if (window.YT && window.YT.Player) {
+        initializeYouTubePlayers();
+        return;
+    }
+
+    /* Preserve any existing ready callback. */
+    const previousReady = window.onYouTubeIframeAPIReady;
+
+    window.onYouTubeIframeAPIReady = function () {
+        if (typeof previousReady === "function") {
+            previousReady();
+        }
+        initializeYouTubePlayers();
+    };
+
+    if (!document.querySelector('script[data-youtube-iframe-api]')) {
+        const api = document.createElement("script");
+        api.src = "https://www.youtube.com/iframe_api";
+        api.async = true;
+        api.dataset.youtubeIframeApi = "true";
+        document.head.append(api);
+    }
+}
 
 
 /* =========================================================
@@ -940,24 +967,23 @@ window.onYouTubeIframeAPIReady = function () {
 function updateFooterYear() {
     const year = new Date().getFullYear();
 
+    /* Preferred modern approach. */
     document.querySelectorAll("[data-current-year]").forEach(element => {
         element.textContent = year;
     });
 
     /*
-       Also supports the existing footer if it does not use
-       the data-current-year attribute.
+       Also supports the existing footer pattern from the
+       original script: a <footer><p> containing the copyright.
     */
-    const footer = document.querySelector("footer");
+    const yearSpan = document.querySelector("footer p");
 
-    if (footer) {
-        const footerText = footer.textContent;
+    if (yearSpan) {
+        const text = yearSpan.textContent || "";
 
-        if (footerText.includes("Davilanco.com")) {
-            footer.innerHTML = footer.innerHTML.replace(
-                /©\s*\d{4}/,
-                "© " + year
-            );
+        if (text.includes("Davilanco") || text.includes("©")) {
+            yearSpan.innerHTML =
+                "© " + year + " Davilanco.com | FELO ME Out Now";
         }
     }
 }
@@ -1005,23 +1031,27 @@ async function loadSupportFeed() {
         }
 
         posts.forEach(post => {
-            const item = document.createElement("div");
-            item.className = "support-post";
+            const card = document.createElement("div");
+            card.className = "support-card";
+            card.style.cssText = "margin-bottom:15px;text-align:left";
 
-            const name = document.createElement("strong");
-            name.textContent = post.name || "Visitor";
+            const h = document.createElement("h4");
+            h.textContent = post.name || "Listener";
 
-            const message = document.createElement("p");
-            message.textContent = post.message || "";
+            const p = document.createElement("p");
+            p.textContent = post.message || "";
 
-            item.append(name, message);
+            const small = document.createElement("small");
+            small.textContent = post.created_at
+                ? new Date(post.created_at).toLocaleString()
+                : "";
 
-            feed.appendChild(item);
+            card.append(h, p, small);
+            feed.appendChild(card);
         });
 
     } catch (error) {
         console.error("Support feed error:", error);
-
         feed.textContent = "Unable to load messages right now.";
     }
 }
@@ -1034,7 +1064,9 @@ async function submitSupportMessage(event) {
     event.preventDefault();
 
     const form = event.currentTarget;
-    const messageElement = getElement("postMessage");
+    const messageElement =
+        getElement("postMessage") ||
+        getElement("accountStatus");
 
     const formData = new FormData(form);
 
@@ -1047,12 +1079,15 @@ async function submitSupportMessage(event) {
     ).trim();
 
     if (!name || !message) {
-        showMessage(
-            messageElement,
-            "Please enter your name and message.",
-            "error"
-        );
-
+        if (messageElement) {
+            showMessage(
+                messageElement,
+                "Please enter your name and message.",
+                "error"
+            );
+        } else {
+            alert("Please enter your name and message.");
+        }
         return;
     }
 
@@ -1071,32 +1106,35 @@ async function submitSupportMessage(event) {
             }
         );
 
-        const data = await response.json();
-
         if (!response.ok) {
-            throw new Error(
-                data.error || "Could not send your message."
-            );
+            throw new Error("Could not send your message.");
         }
 
-        showMessage(
-            messageElement,
-            "Your message has been sent.",
-            "success"
-        );
-
         form.reset();
-
         await loadSupportFeed();
+
+        if (messageElement) {
+            showMessage(
+                messageElement,
+                "Your message has been sent. Waiting for approval ❤️",
+                "success"
+            );
+        } else {
+            alert("Post sent! Waiting for approval ❤️");
+        }
 
     } catch (error) {
         console.error("Support message error:", error);
 
-        showMessage(
-            messageElement,
-            error.message || "Unable to send your message.",
-            "error"
-        );
+        if (messageElement) {
+            showMessage(
+                messageElement,
+                error.message || "Unable to send your message.",
+                "error"
+            );
+        } else {
+            alert("Could not send your post. Please try again.");
+        }
     }
 }
 
@@ -1134,7 +1172,10 @@ async function loadMusic() {
             : data.music || data.tracks || [];
 
         if (musicCount) {
-            musicCount.textContent = tracks.length;
+            musicCount.textContent =
+                tracks.length +
+                " " +
+                (tracks.length === 1 ? "track" : "tracks");
         }
 
         renderTracks(tracks);
@@ -1142,7 +1183,9 @@ async function loadMusic() {
     } catch (error) {
         console.error("Music loading error:", error);
 
-        musicGrid.textContent = "Unable to load music right now.";
+        if (musicCount) musicCount.textContent = "";
+        musicGrid.innerHTML =
+            '<p class="muted">Music could not be loaded. Please try again later.</p>';
     }
 }
 
@@ -1150,8 +1193,8 @@ async function loadMusic() {
 /*
    Builds the music cards from the tracks returned by /api/music.
 
-   Text fields are inserted using textContent to avoid treating
-   track titles or descriptions as executable HTML.
+   Restores the richer card layout from the original script
+   (cover art, download button, comments section).
 */
 function renderTracks(tracks) {
     const musicGrid = getElement("musicGrid");
@@ -1161,129 +1204,130 @@ function renderTracks(tracks) {
     musicGrid.replaceChildren();
 
     if (!tracks.length) {
-        musicGrid.textContent = "No music is available right now.";
+        musicGrid.innerHTML =
+            '<p class="muted">No audio files were found in the music folder yet. Add an audio file to /music in GitHub and it will appear here automatically.</p>';
         return;
     }
 
     tracks.forEach(track => {
+        const trackId = String(track.id || track.track_id || track.title || "");
+        const title = track.title || track.name || "Untitled Track";
+        const audioSrc = track.audio || track.url || track.src || "";
+        const imageSrc = track.image || track.cover || track.thumbnail || "";
+        const downloadName = track.downloadName || title;
+
         const card = document.createElement("article");
         card.className = "music-card";
+        card.id = "track-" + trackId;
 
-        const title = document.createElement("h3");
-        title.textContent = track.title || track.name || "Untitled Track";
+        /* Cover art. */
+        const coverWrap = document.createElement("div");
+        coverWrap.className = "music-cover-wrap";
 
-        card.appendChild(title);
-
-        /* Add artwork when a track has an image. */
-        if (track.image || track.cover || track.thumbnail) {
-            const image = document.createElement("img");
-
-            image.src = track.image || track.cover || track.thumbnail;
-            image.alt = track.title || "Music artwork";
-            image.loading = "lazy";
-
-            card.appendChild(image);
+        if (imageSrc) {
+            const img = document.createElement("img");
+            img.className = "music-cover";
+            img.src = imageSrc;
+            img.alt = title + " cover art";
+            img.loading = "lazy";
+            coverWrap.appendChild(img);
+        } else {
+            const placeholder = document.createElement("div");
+            placeholder.className = "music-cover";
+            coverWrap.appendChild(placeholder);
         }
 
-        /* Add the audio player when an audio URL exists. */
-        if (track.audio || track.url || track.src) {
-            const audio = document.createElement("audio");
+        card.appendChild(coverWrap);
 
+        /* Content. */
+        const content = document.createElement("div");
+        content.className = "music-card-content";
+
+        const h3 = document.createElement("h3");
+        h3.textContent = title;
+        content.appendChild(h3);
+
+        const desc = document.createElement("p");
+        desc.className = "track-description";
+        desc.textContent = track.description || "Davilanco";
+        content.appendChild(desc);
+
+        if (audioSrc) {
+            const audio = document.createElement("audio");
             audio.controls = true;
             audio.preload = "none";
-            audio.src = track.audio || track.url || track.src;
-
-            card.appendChild(audio);
+            audio.src = audioSrc;
+            content.appendChild(audio);
 
             /* Synchronize this newly created player. */
             audio.addEventListener("play", () => {
                 pauseOtherMedia(audio);
             });
 
-            /* Add a download link when possible. */
             const download = document.createElement("a");
-
-            download.href = audio.src;
-            download.download = track.title || "Davilanco Music";
-            download.textContent = "Download";
-
-            card.appendChild(download);
+            download.className = "btn btn-download";
+            download.href = audioSrc;
+            download.download = downloadName;
+            download.textContent = "⬇ Download audio";
+            content.appendChild(download);
         }
 
-        /* Add a description when one is available. */
-        if (track.description) {
-            const description = document.createElement("p");
+        card.appendChild(content);
 
-            description.textContent = track.description;
-
-            card.appendChild(description);
-        }
-
-        /* Create the public comments section for this track. */
-        const commentsSection = document.createElement("div");
-        commentsSection.className = "music-comments";
+        /* Comments section. */
+        const commentsSection = document.createElement("section");
+        commentsSection.className = "track-comments";
 
         const commentsHeading = document.createElement("h4");
         commentsHeading.textContent = "Comments";
+        commentsSection.appendChild(commentsHeading);
 
         const commentsList = document.createElement("div");
-        commentsList.className = "comments-list";
+        commentsList.className = "comment-list";
+        commentsList.dataset.comments = trackId;
+        commentsList.innerHTML = '<p class="muted">Loading comments…</p>';
+        commentsSection.appendChild(commentsList);
 
         const commentForm = document.createElement("form");
-        commentForm.className = "music-comment-form";
+        commentForm.className = "comment-form music-comment-form";
+        commentForm.dataset.track = trackId;
+        commentForm.dataset.trackId = trackId;
 
-        const commentInput = document.createElement("textarea");
-        commentInput.name = "comment";
-        commentInput.placeholder = "Write a comment...";
-        commentInput.required = true;
+        const label = document.createElement("label");
+        label.className = "muted";
+        label.htmlFor = "comment-" + trackId;
+        label.textContent = "Add your comment";
+        commentForm.appendChild(label);
 
-        const commentButton = document.createElement("button");
-        commentButton.type = "submit";
-        commentButton.textContent = "Post Comment";
+        const textarea = document.createElement("textarea");
+        textarea.id = "comment-" + trackId;
+        textarea.name = "comment";
+        textarea.maxLength = 1000;
+        textarea.required = true;
+        commentForm.appendChild(textarea);
+
+        const button = document.createElement("button");
+        button.className = "btn";
+        button.type = "submit";
+        commentForm.appendChild(button);
 
         const commentMessage = document.createElement("p");
-        commentMessage.className = "comment-message";
+        commentMessage.className = "comment-message status-message";
+        commentForm.appendChild(commentMessage);
 
-        commentForm.append(
-            commentInput,
-            commentButton,
-            commentMessage
-        );
-
-        commentsSection.append(
-            commentsHeading,
-            commentsList,
-            commentForm
-        );
-
+        commentsSection.appendChild(commentForm);
         card.appendChild(commentsSection);
-
-        /*
-           Save the track ID on the form so the submit handler
-           knows which track the comment belongs to.
-        */
-        commentForm.dataset.trackId = String(
-            track.id || track.track_id || track.title || ""
-        );
-
-        commentForm.dataset.trackTitle = String(
-            track.title || track.name || ""
-        );
 
         commentForm.addEventListener("submit", handleMusicComment);
 
-        /*
-           Load public comments for this track.
-        */
-        loadTrackComments(
-            commentForm.dataset.trackId,
-            commentsList
-        );
-
         musicGrid.appendChild(card);
+
+        /* Load public comments for this track. */
+        loadTrackComments(trackId, commentsList);
     });
 
     updateMusicCommentForms();
+    initializeMediaSynchronization();
 }
 
 
@@ -1301,8 +1345,7 @@ async function loadTrackComments(trackId, container) {
 
     try {
         const response = await fetch(
-            "/api/music-comments?track=" +
-            encodeURIComponent(trackId),
+            "/api/music-comments?track=" + encodeURIComponent(trackId),
             {
                 method: "GET",
                 cache: "no-store"
@@ -1322,32 +1365,43 @@ async function loadTrackComments(trackId, container) {
         container.replaceChildren();
 
         if (!comments.length) {
-            container.textContent = "No comments yet.";
+            container.innerHTML =
+                '<p class="muted">No comments yet. Start the conversation.</p>';
             return;
         }
 
         comments.forEach(comment => {
-            const item = document.createElement("div");
-            item.className = "music-comment";
+            const article = document.createElement("article");
+            article.className = "comment-item music-comment";
 
-            const author = document.createElement("strong");
-            author.textContent =
+            const meta = document.createElement("div");
+            meta.className = "comment-meta";
+
+            const strong = document.createElement("strong");
+            strong.textContent =
+                comment.nickname ||
                 comment.username ||
                 comment.name ||
-                "Davilanco User";
+                [comment.firstname, comment.lastname].filter(Boolean).join(" ") ||
+                "Listener";
+
+            const time = document.createElement("time");
+            time.textContent = comment.created_at || "";
+
+            meta.append(strong, time);
 
             const body = document.createElement("p");
+            body.className = "comment-body";
             body.textContent = comment.comment || comment.message || "";
 
-            item.append(author, body);
-
-            container.appendChild(item);
+            article.append(meta, body);
+            container.appendChild(article);
         });
 
     } catch (error) {
         console.error("Track comments error:", error);
-
-        container.textContent = "Unable to load comments.";
+        container.innerHTML =
+            '<p class="muted">Comments are temporarily unavailable.</p>';
     }
 }
 
@@ -1361,7 +1415,7 @@ async function loadTrackComments(trackId, container) {
    for posting comments yet.
 */
 function updateMusicCommentForms() {
-    document.querySelectorAll(".music-comment-form").forEach(form => {
+    document.querySelectorAll(".music-comment-form, .comment-form").forEach(form => {
         const input = form.querySelector("textarea");
         const button = form.querySelector('button[type="submit"]');
         const message = form.querySelector(".comment-message");
@@ -1369,24 +1423,19 @@ function updateMusicCommentForms() {
         if (!input || !button) return;
 
         if (!currentUser) {
-            input.placeholder = "Log in to write a comment.";
+            input.placeholder = "Log in to leave a comment";
             input.disabled = true;
             button.disabled = true;
+            button.textContent = "Log in to comment";
 
             if (message) {
                 message.textContent = "Please log in to comment.";
             }
-
         } else {
-            input.placeholder = "Write a comment...";
+            input.placeholder = "What do you think of this track?";
             input.disabled = false;
-
-            /*
-               The button is enabled, but the old endpoint may
-               reject the central session. The submit handler
-               explains that limitation if it happens.
-            */
             button.disabled = false;
+            button.textContent = "Post comment";
 
             if (message) {
                 message.textContent = "";
@@ -1413,34 +1462,36 @@ async function handleMusicComment(event) {
 
     const message = form.querySelector(".comment-message");
     const input = form.querySelector("textarea");
-
-    const trackId = form.dataset.trackId;
-
-    if (!currentUser) {
-        showMessage(
-            message,
-            "Please log in before commenting.",
-            "error"
-        );
-
-        return;
-    }
-
-    const comment = String(input.value || "").trim();
-
-    if (!comment) {
-        showMessage(
-            message,
-            "Please enter a comment.",
-            "error"
-        );
-
-        return;
-    }
-
     const button = form.querySelector('button[type="submit"]');
 
-    if (button) button.disabled = true;
+    const trackId = form.dataset.trackId || form.dataset.track;
+
+    if (!currentUser) {
+        const account = getElement("account");
+        if (account) {
+            account.scrollIntoView({ behavior: "smooth" });
+        }
+        showLoginForm();
+
+        showMessage(
+            message || getElement("accountStatus"),
+            "Log in to your account before commenting.",
+            "error"
+        );
+        return;
+    }
+
+    const comment = String(input?.value || "").trim();
+
+    if (!comment) {
+        showMessage(message, "Please enter a comment.", "error");
+        return;
+    }
+
+    if (button) {
+        button.disabled = true;
+        button.textContent = "Posting…";
+    }
 
     try {
         const response = await fetch("/api/music-comments", {
@@ -1450,6 +1501,7 @@ async function handleMusicComment(event) {
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({
+                track_id: trackId,
                 track: trackId,
                 comment
             })
@@ -1457,29 +1509,25 @@ async function handleMusicComment(event) {
 
         const data = await response.json();
 
-        if (!response.ok) {
+        if (!response.ok || data.ok === false) {
             const error = new Error(
                 data.error || "Could not post your comment."
             );
-
             error.status = response.status;
-
             throw error;
         }
 
-        input.value = "";
+        if (input) input.value = "";
 
-        showMessage(
-            message,
-            "Your comment has been posted.",
-            "success"
-        );
+        showMessage(message, "Your comment has been posted.", "success");
 
-        const commentsList = form.parentElement.querySelector(
-            ".comments-list"
-        );
+        const commentsList =
+            form.parentElement?.querySelector(".comment-list, .comments-list") ||
+            document.querySelector('[data-comments="' + CSS.escape(trackId) + '"]');
 
-        await loadTrackComments(trackId, commentsList);
+        if (commentsList) {
+            await loadTrackComments(trackId, commentsList);
+        }
 
     } catch (error) {
         console.error("Comment submission error:", error);
@@ -1490,7 +1538,6 @@ async function handleMusicComment(event) {
                 "Your central account is signed in, but this comments endpoint still uses the old authentication system. Comment posting will work after that endpoint is migrated.",
                 "error"
             );
-
         } else {
             showMessage(
                 message,
@@ -1500,7 +1547,10 @@ async function handleMusicComment(event) {
         }
 
     } finally {
-        if (button) button.disabled = false;
+        if (button) {
+            button.disabled = !currentUser;
+            button.textContent = currentUser ? "Post comment" : "Log in to comment";
+        }
     }
 }
 
@@ -1530,7 +1580,7 @@ async function loadMyComments() {
             showMessage(
                 dashboardMessage,
                 "Please log in to view your dashboard.",
-                "info"
+                "error"
             );
         }
 
@@ -1538,8 +1588,9 @@ async function loadMyComments() {
             myComments.replaceChildren();
 
             const loginLink = document.createElement("a");
+            loginLink.className = "btn";
             loginLink.href = "music.html#account";
-            loginLink.textContent = "Log in to your account";
+            loginLink.textContent = "Log in / Create account";
 
             myComments.appendChild(loginLink);
         }
@@ -1578,19 +1629,25 @@ async function loadMyComments() {
 
         const data = await response.json();
 
-        if (!response.ok) {
+        if (!response.ok || data.ok === false) {
             const error = new Error(
                 data.error || "Could not load your comments."
             );
-
             error.status = response.status;
-
             throw error;
         }
 
         const comments = Array.isArray(data)
             ? data
             : data.comments || [];
+
+        const commentCount = getElement("commentCount");
+        if (commentCount) {
+            commentCount.textContent =
+                comments.length +
+                " comment" +
+                (comments.length === 1 ? "" : "s");
+        }
 
         renderMyComments(comments);
 
@@ -1613,7 +1670,6 @@ async function loadMyComments() {
                     "info"
                 );
             }
-
         } else if (dashboardMessage) {
             showMessage(
                 dashboardMessage,
@@ -1640,7 +1696,8 @@ function renderDashboardProfile(user) {
     const nameElements = [
         "dashboardName",
         "profileName",
-        "userName"
+        "userName",
+        "signedInName"
     ];
 
     const emailElements = [
@@ -1651,30 +1708,51 @@ function renderDashboardProfile(user) {
 
     nameElements.forEach(id => {
         const element = getElement(id);
-
-        if (element) {
-            element.textContent = name;
-        }
+        if (element) element.textContent = name;
     });
 
     emailElements.forEach(id => {
         const element = getElement(id);
-
-        if (element) {
-            element.textContent = email;
-        }
+        if (element) element.textContent = email;
     });
 
-    const roleElement = getElement("dashboardRole");
+    const nicknameEl = getElement("profileNickname");
+    if (nicknameEl) {
+        nicknameEl.textContent = user.nickname ? "@" + user.nickname : "";
+    }
 
+    const roleElement = getElement("dashboardRole");
     if (roleElement) {
         roleElement.textContent = user.role || "customer";
     }
 
-    const heading = getElement("dashboardHeading");
-
+    const heading = getElement("dashboardHeading") || getElement("accountHeading");
     if (heading) {
         heading.textContent = "Welcome, " + name;
+    }
+
+    /* Avatar support (initial letter or photo). */
+    const avatar = getElement("profileAvatar");
+    if (avatar) {
+        const initial = (name[0] || "D").toUpperCase();
+
+        if (typeof user.photo === "string" && /^https:\/\//i.test(user.photo)) {
+            const img = document.createElement("img");
+            img.src = user.photo;
+            img.alt = "Profile image";
+            img.referrerPolicy = "no-referrer";
+            img.onerror = () => {
+                avatar.textContent = initial;
+            };
+            avatar.replaceChildren(img);
+        } else {
+            avatar.textContent = initial;
+        }
+    }
+
+    const profileCard = getElement("profileCard");
+    if (profileCard) {
+        profileCard.hidden = false;
     }
 }
 
@@ -1694,47 +1772,55 @@ function renderMyComments(comments) {
     container.replaceChildren();
 
     if (!comments.length) {
-        container.textContent = "You have not posted any comments yet.";
+        container.innerHTML =
+            '<div class="empty-comments">You have not commented on any music yet. <a href="music.html">Listen to music and leave the first comment.</a></div>';
         return;
     }
 
     comments.forEach(comment => {
-        const item = document.createElement("div");
-        item.className = "dashboard-comment";
+        const item = document.createElement("article");
+        item.className = "my-comment dashboard-comment";
 
-        const text = document.createElement("p");
+        const top = document.createElement("div");
+        top.className = "my-comment-top";
 
-        text.textContent =
-            comment.comment ||
-            comment.message ||
-            "";
-
-        const track = document.createElement("small");
-
+        const track = document.createElement("span");
+        track.className = "comment-track";
         track.textContent =
             comment.track_title ||
+            comment.track_id ||
             comment.track ||
             "Music comment";
 
+        const time = document.createElement("time");
+        time.textContent = comment.created_at || "";
+
+        top.append(track, time);
+
+        const text = document.createElement("p");
+        text.textContent = comment.comment || comment.message || "";
+
         const deleteButton = document.createElement("button");
-
         deleteButton.type = "button";
-        deleteButton.textContent = "Delete";
+        deleteButton.className = "delete-comment";
+        deleteButton.textContent = "Delete comment";
+        deleteButton.dataset.delete = String(comment.id || "");
 
-        deleteButton.dataset.commentId = String(
-            comment.id || ""
-        );
+        deleteButton.addEventListener("click", async () => {
+            if (!confirm("Delete this comment? This cannot be undone.")) return;
 
-        deleteButton.addEventListener("click", () => {
-            deleteMyComment(comment.id);
+            deleteButton.disabled = true;
+            deleteButton.textContent = "Deleting…";
+
+            try {
+                await deleteMyComment(comment.id);
+            } catch (_) {
+                deleteButton.disabled = false;
+                deleteButton.textContent = "Delete comment";
+            }
         });
 
-        item.append(
-            track,
-            text,
-            deleteButton
-        );
-
+        item.append(top, text, deleteButton);
         container.appendChild(item);
     });
 }
@@ -1750,18 +1836,11 @@ function renderMyComments(comments) {
 async function deleteMyComment(commentId) {
     if (!commentId) return;
 
-    const confirmed = window.confirm(
-        "Are you sure you want to delete this comment?"
-    );
-
-    if (!confirmed) return;
-
     const dashboardMessage = getElement("dashboardMessage");
 
     try {
         const response = await fetch(
-            "/api/music-comments?id=" +
-            encodeURIComponent(commentId),
+            "/api/music-comments?id=" + encodeURIComponent(commentId),
             {
                 method: "DELETE",
                 credentials: "same-origin"
@@ -1770,13 +1849,11 @@ async function deleteMyComment(commentId) {
 
         const data = await response.json();
 
-        if (!response.ok) {
+        if (!response.ok || data.ok === false) {
             const error = new Error(
                 data.error || "Could not delete this comment."
             );
-
             error.status = response.status;
-
             throw error;
         }
 
@@ -1797,7 +1874,6 @@ async function deleteMyComment(commentId) {
                 "Your central account is signed in, but the existing comments endpoint still requires the old authentication system.",
                 "error"
             );
-
         } else {
             showMessage(
                 dashboardMessage,
@@ -1805,6 +1881,8 @@ async function deleteMyComment(commentId) {
                 "error"
             );
         }
+
+        throw error;
     }
 }
 
@@ -1819,7 +1897,6 @@ async function deleteMyComment(commentId) {
 */
 async function handleDashboardLogout() {
     await handleLogout();
-
     window.location.href = "music.html#account";
 }
 
@@ -1836,42 +1913,40 @@ async function handleDashboardLogout() {
 */
 function initializeEventListeners() {
 
-    /* Navigation menu button. */
-    const menuButton = getElement("menuButton");
+    /* Navigation menu button (supports both menuButton and hamburger). */
+    const menuButton =
+        getElement("menuButton") ||
+        getElement("hamburger");
 
     if (menuButton) {
-        menuButton.addEventListener(
-            "click",
-            toggleNavigation
-        );
+        menuButton.addEventListener("click", toggleNavigation);
     }
+
+    /* Close menu when any nav link is clicked. */
+    document.querySelectorAll(".nav-links a, #navLinks a").forEach(link => {
+        link.addEventListener("click", () => {
+            closeNavigation();
+        });
+    });
 
     /* Smooth scrolling for internal navigation links. */
     document.querySelectorAll('a[href^="#"]').forEach(link => {
-        link.addEventListener(
-            "click",
-            handleSmoothScrolling
-        );
+        link.addEventListener("click", handleSmoothScrolling);
     });
+
+    /* Active navigation highlighting on scroll. */
+    window.addEventListener("scroll", updateActiveNavigation, { passive: true });
 
     /* Login form. */
     const loginForm = getElement("loginForm");
-
     if (loginForm) {
-        loginForm.addEventListener(
-            "submit",
-            handleLogin
-        );
+        loginForm.addEventListener("submit", handleLogin);
     }
 
     /* Signup form. */
     const signupForm = getElement("signupForm");
-
     if (signupForm) {
-        signupForm.addEventListener(
-            "submit",
-            handleSignup
-        );
+        signupForm.addEventListener("submit", handleSignup);
     }
 
     /* Login and signup tabs. */
@@ -1879,47 +1954,29 @@ function initializeEventListeners() {
     const signupTab = getElement("signupTab");
 
     if (loginTab) {
-        loginTab.addEventListener(
-            "click",
-            showLoginForm
-        );
+        loginTab.addEventListener("click", showLoginForm);
     }
 
     if (signupTab) {
-        signupTab.addEventListener(
-            "click",
-            showSignupForm
-        );
+        signupTab.addEventListener("click", showSignupForm);
     }
 
     /* General logout button. */
     const logoutButton = getElement("logoutButton");
-
     if (logoutButton) {
-        logoutButton.addEventListener(
-            "click",
-            handleLogout
-        );
+        logoutButton.addEventListener("click", handleLogout);
     }
 
     /* Dashboard logout button. */
     const dashboardLogout = getElement("dashboardLogout");
-
     if (dashboardLogout) {
-        dashboardLogout.addEventListener(
-            "click",
-            handleDashboardLogout
-        );
+        dashboardLogout.addEventListener("click", handleDashboardLogout);
     }
 
     /* Support message form. */
     const postForm = getElement("postForm");
-
     if (postForm) {
-        postForm.addEventListener(
-            "submit",
-            submitSupportMessage
-        );
+        postForm.addEventListener("submit", submitSupportMessage);
     }
 }
 
@@ -1968,6 +2025,9 @@ async function initializeDavilancoWebsite() {
 
     /* Initialize YouTube players if the API is already ready. */
     initializeYouTubePlayers();
+
+    /* Set initial active nav state. */
+    updateActiveNavigation();
 }
 
 
@@ -1984,7 +2044,6 @@ if (document.readyState === "loading") {
         "DOMContentLoaded",
         initializeDavilancoWebsite
     );
-
 } else {
     initializeDavilancoWebsite();
 }
