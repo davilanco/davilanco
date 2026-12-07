@@ -682,50 +682,59 @@ function getNavOffset() {
 
 
 /*
-   Opens or closes the mobile navigation menu.
+   Navigation element helpers.
 
-   Supports both modern (menuButton) and legacy (hamburger) IDs.
-   Toggles the "active" class on both the button and the links
-   list so existing CSS continues to work.
+   Support the current #hamburger / #navLinks markup and the
+   older #menuButton naming without depending on one exact ID.
 */
-function toggleNavigation() {
-    const menuButton =
-        getElement("menuButton") ||
-        getElement("hamburger");
+function getNavigationButton() {
+    return document.querySelector(
+        "#menuButton, #hamburger, [data-nav-toggle], .hamburger"
+    );
+}
 
-    const navLinks = getElement("navLinks");
+function getNavigationLinks() {
+    return document.querySelector(
+        "#navLinks, .nav-links, [data-nav-menu]"
+    );
+}
 
-    if (!navLinks) return;
+function setNavigationState(isOpen) {
+    const menuButton = getNavigationButton();
+    const navLinks = getNavigationLinks();
 
-    const isOpen = navLinks.classList.toggle("active");
+    if (navLinks) {
+        navLinks.classList.toggle("active", isOpen);
+    }
 
     if (menuButton) {
         menuButton.classList.toggle("active", isOpen);
         menuButton.setAttribute("aria-expanded", String(isOpen));
+        menuButton.setAttribute(
+            "aria-label",
+            isOpen ? "Close navigation menu" : "Open navigation menu"
+        );
+        if (menuButton.tagName === "BUTTON") {
+            menuButton.type = "button";
+        }
     }
 }
 
-
 /*
-   Closes the mobile navigation menu.
-
-   This is useful after a visitor clicks a navigation link.
+   Opens or closes the mobile navigation menu.
+   The state is based on the menu itself so the button and menu
+   cannot become visually out of sync.
 */
+function toggleNavigation() {
+    const navLinks = getNavigationLinks();
+    if (!navLinks) return;
+
+    setNavigationState(!navLinks.classList.contains("active"));
+}
+
+/* Closes the mobile navigation menu and resets its button state. */
 function closeNavigation() {
-    const menuButton =
-        getElement("menuButton") ||
-        getElement("hamburger");
-
-    const navLinks = getElement("navLinks");
-
-    if (navLinks) {
-        navLinks.classList.remove("active");
-    }
-
-    if (menuButton) {
-        menuButton.classList.remove("active");
-        menuButton.setAttribute("aria-expanded", "false");
-    }
+    setNavigationState(false);
 }
 
 
@@ -1913,29 +1922,71 @@ async function handleDashboardLogout() {
 */
 function initializeEventListeners() {
 
-    /* Navigation menu button (supports both menuButton and hamburger). */
-    const menuButton =
-        getElement("menuButton") ||
-        getElement("hamburger");
+    /*
+       Navigation controls use delegated clicks so they continue
+       working if the header/menu is replaced or rendered later.
+       Marking the listener prevents duplicate initialization.
+    */
+    if (!document.documentElement.dataset.dvlNavigationBound) {
+        document.documentElement.dataset.dvlNavigationBound = "true";
 
-    if (menuButton) {
-        menuButton.addEventListener("click", toggleNavigation);
-    }
+        document.addEventListener("click", event => {
+            const menuButton = event.target.closest(
+                "#menuButton, #hamburger, [data-nav-toggle], .hamburger"
+            );
 
-    /* Close menu when any nav link is clicked. */
-    document.querySelectorAll(".nav-links a, #navLinks a").forEach(link => {
-        link.addEventListener("click", () => {
-            closeNavigation();
+            if (menuButton) {
+                event.preventDefault();
+                toggleNavigation();
+                return;
+            }
+
+            const navLink = event.target.closest(
+                "#navLinks a, .nav-links a, [data-nav-menu] a"
+            );
+
+            if (navLink) {
+                closeNavigation();
+            }
         });
-    });
+
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape") {
+                closeNavigation();
+            }
+        });
+
+        document.addEventListener("click", event => {
+            const navLinks = getNavigationLinks();
+            const menuButton = getNavigationButton();
+
+            if (
+                navLinks &&
+                navLinks.classList.contains("active") &&
+                !event.target.closest("#navLinks, .nav-links, [data-nav-menu]") &&
+                !(menuButton && menuButton.contains(event.target))
+            ) {
+                closeNavigation();
+            }
+        });
+    }
 
     /* Smooth scrolling for internal navigation links. */
     document.querySelectorAll('a[href^="#"]').forEach(link => {
+        if (link.dataset.dvlSmoothBound === "true") return;
+        link.dataset.dvlSmoothBound = "true";
         link.addEventListener("click", handleSmoothScrolling);
     });
 
     /* Active navigation highlighting on scroll. */
     window.addEventListener("scroll", updateActiveNavigation, { passive: true });
+
+    if (!window.datasetDvlNavResizeBound) {
+        window.datasetDvlNavResizeBound = "true";
+        window.addEventListener("resize", () => {
+            if (window.innerWidth > 768) closeNavigation();
+        }, { passive: true });
+    }
 
     /* Login form. */
     const loginForm = getElement("loginForm");
