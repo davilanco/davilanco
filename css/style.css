@@ -134,8 +134,9 @@
     .nav-links {
       position: fixed;
       top: 70px;
-      left: 0;
-      width: min(300px, 60vw);
+      right: 0;
+      left: auto;
+      width: min(300px, 85vw);
       max-height: 0;
       overflow-x: hidden;
       overflow-y: auto;
